@@ -42,8 +42,10 @@ jobs:
         with:
           targets: wasm32v1-none, wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
-      - run: cargo build --release --target wasm32-unknown-unknown -p yieldstream-distributor
+      - run: cargo build --release --target wasm32-unknown-unknown -p yieldstream-distributor -p yieldstream-vesting
       - uses: actions/upload-artifact@v4
         with:
-          name: yieldstream-distributor-wasm
-          path: target/wasm32-unknown-unknown/release/yieldstream_distributor.wasm
+          name: yieldstream-wasm
+          path: |
+            target/wasm32-unknown-unknown/release/yieldstream_distributor.wasm
+            target/wasm32-unknown-unknown/release/yieldstream_vesting.wasm
