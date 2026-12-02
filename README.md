@@ -1,7 +1,7 @@
 <div align="center">
 <img src="https://raw.githubusercontent.com/yieldstream-org/yieldstream-app/main/app/icon.svg" alt="YieldStream logo" width="80" height="80" />
 
-# YieldStream: Multi-Tenant Merkle Distributor
+# YieldStream: Merkle Distributor & Token Vesting
 
 [![CI](https://github.com/yieldstream-org/yieldstream-contract/actions/workflows/ci.yml/badge.svg)](https://github.com/yieldstream-org/yieldstream-contract)
 [![Stellar Protocol](https://img.shields.io/badge/Stellar-Protocol%2022%2F25-blue)](https://stellar.org)
@@ -12,11 +12,18 @@
 
 </div>
 
-**YieldStream** is a multi-tenant, high-performance Merkle distributor smart contract engineered for the Stellar Soroban ecosystem. It enables protocols, yield aggregators, DAOs, and projects to distribute rewards, token incentives, retroactive yield, and airdrops to thousands of recipients efficiently using cryptographic inclusion proofs.
+**YieldStream** ships two Soroban contracts for the Stellar ecosystem:
 
-> **Status:** deployed and lifecycle-verified on **testnet**. **Not externally
-> audited** — see [SECURITY.md](./SECURITY.md). Unclaimed funds sweep back to
-> the creator; the open issues on fund-safety paths are tracked in the backlog.
+1. **Merkle Distributor** — multi-tenant, high-performance airdrop and incentive
+   distribution using cryptographic inclusion proofs.
+2. **Token Vesting** — cliff-and-linear token vesting with integer-only unlock
+   math and creator clawback for unvested balances.
+
+> **Status:** the distributor is deployed and lifecycle-verified on **testnet**;
+> the vesting contract is **not yet deployed**. Neither contract has been
+> externally audited — see [SECURITY.md](./SECURITY.md). Unclaimed distributor
+> funds sweep back to the creator, and vesting creators can claw back only the
+> unvested balance. Open fund-safety issues are tracked in the backlog.
 
 ---
 
@@ -47,25 +54,42 @@ yieldstream-contract/
 │   └── deploy.sh                   # Automated deployment and setup script
 ├── docs/
 │   ├── ISSUE_BACKLOG.md            # Contributor issue backlog
-│   └── UPGRADING.md                # Contract upgradability runbook & trust analysis
+│   ├── UPGRADING.md                # Distributor upgradability runbook
+│   └── VESTING.md                  # Vesting math, state machine, auth matrix
 ├── test-vectors/
 │   └── merkle_v1.json              # Canonical test vectors with proofs
 ├── packages/sdk/                   # @yieldstream/sdk TypeScript client & Merkle tooling
-└── contracts/distributor/
-    ├── Cargo.toml                  # Distributor contract manifest
+├── contracts/distributor/
+│   ├── Cargo.toml                  # Distributor contract manifest
+│   └── src/
+│       ├── lib.rs                  # Contract entrypoints and public interface
+│       ├── types.rs                # Data structures (Distribution, DataKey, Status)
+│       ├── errors.rs               # ContractError error codes
+│       ├── storage.rs              # Instance and persistent storage helpers + TTL
+│       ├── merkle.rs               # Domain-separated Merkle proof verification
+│       ├── events.rs               # Structured contract lifecycle events
+│       └── test/
+│           ├── mod.rs              # Test harness and tree generator
+│           ├── create.rs           # Creation and multi-tenant test suite
+│           ├── claim.rs            # Claim verification and double-claim suite
+│           ├── cancel_sweep.rs     # Cancellation and treasury sweep suite
+│           └── vectors.rs          # Merkle vector conformance test suite
+└── contracts/vesting/
+    ├── Cargo.toml                  # Vesting contract manifest
     └── src/
-        ├── lib.rs                  # Contract entrypoints and public interface
-        ├── types.rs                # Data structures (Distribution, DataKey, Status)
-        ├── errors.rs               # ContractError error codes
-        ├── storage.rs              # Instance and persistent storage helpers + TTL
-        ├── merkle.rs               # Domain-separated Merkle proof verification
-        ├── events.rs               # Structured contract lifecycle events
+        ├── lib.rs                  # create_vesting / claim / clawback / views
+        ├── types.rs                # VestingSchedule, VestingStatus, DataKey
+        ├── errors.rs               # Typed ContractError variants
+        ├── storage.rs              # Instance/persistent keys + TTL
+        ├── vesting.rs              # Integer-only cliff + linear unlock math
+        ├── events.rs               # Typed vest_new / vest_clm / vest_back events
         └── test/
-            ├── mod.rs              # Test harness and tree generator
-            ├── create.rs           # Creation and multi-tenant test suite
-            ├── claim.rs            # Claim verification and double-claim suite
-            ├── cancel_sweep.rs     # Cancellation and treasury sweep suite
-            └── vectors.rs          # Merkle vector conformance test suite
+            ├── mod.rs              # Fixture and canonical schedule helper
+            ├── create.rs           # Creation, validation, auth tests
+            ├── claim.rs            # Cliff/linear/rounding/completion tests
+            ├── clawback.rs         # Revocation and vested-remainder tests
+            ├── views.rs            # Vesting/claimable view tests
+            └── math.rs             # Overflow and revoked-snapshot unit tests
 ```
 
 ---
@@ -101,15 +125,59 @@ $$\text{parent} = \text{SHA-256}(0\text{x}01 \mathbin{\Vert} \min(a, b) \mathbin
 
 ---
 
+## Token Vesting Contract
+
+`contracts/vesting` adds a cliff-and-linear vesting primitive for grants, team
+allocations, and investor unlock schedules. The creator escrows tokens at
+creation; the beneficiary claims as tokens unlock; the creator may claw back
+**only the unvested balance**. Vested-but-unclaimed tokens always remain
+claimable by the beneficiary.
+
+### Vesting model
+
+- `start_time` — linear unlock begins here.
+- `cliff_time` — nothing is claimable before this; at the cliff the portion
+  accrued since `start_time` is released as a lump sum.
+- `end_time` — the full `total_amount` is vested.
+
+For `start_time <= cliff_time <= end_time` and `now >= cliff_time`:
+
+```text
+vested(now) = total_amount * (now - start_time) / (end_time - start_time)
+```
+
+All arithmetic is integer-only (`i128`/`u128`) with checked operations. There is
+no floating-point math anywhere; rounding favors the contract and the final
+claim releases the remainder, so the sum of claims equals the total.
+
+### Interface
+
+| Function | Access | Description |
+|---|---|---|
+| `create_vesting(creator, beneficiary, token, total_amount, start_time, cliff_time, end_time)` | Creator Auth | Funds a new schedule and escrows the total. |
+| `claim(vesting_id)` | Beneficiary Auth | Transfers the currently vested, unclaimed balance. |
+| `clawback(vesting_id)` | Creator Auth | Returns the unvested balance to the creator; vested tokens remain claimable. |
+| `get_vesting(vesting_id)` | Read-only | Returns the schedule record. |
+| `get_vesting_count()` | Read-only | Returns the number of schedules created. |
+| `vested_amount(vesting_id)` | Read-only | Returns the amount vested at the current ledger time. |
+| `claimable_amount(vesting_id)` | Read-only | Returns `vested - claimed`. |
+
+See [docs/VESTING.md](docs/VESTING.md) for the state machine, authorization
+matrix, rounding invariants, and clawback worked examples.
+
+---
+
 ## Networks
 
-| Network | Contract |
-|---|---|
-| Testnet | `CC25WDHZ7SQC2UMZJHIPYM2U5ROYFXVDZMP3THMIL3IJY6HOCGGX2FPG` |
-| Mainnet | _planned — see issue discussion_ |
+| Network | Distributor | Vesting |
+|---|---|---|
+| Testnet | `CC25WDHZ7SQC2UMZJHIPYM2U5ROYFXVDZMP3THMIL3IJY6HOCGGX2FPG` | _not yet deployed_ |
+| Mainnet | _planned — see issue discussion_ | _planned_ |
 
-Deployed demo campaigns cover the full lifecycle: escrow, proof-based claims,
-double-claim rejection, completion, cancel → sweep refund.
+Deployed distributor demo campaigns cover the full lifecycle: escrow,
+proof-based claims, double-claim rejection, completion, cancel → sweep refund.
+The vesting contract is verified by its local test suite and is pending a
+testnet deployment.
 
 ---
 
@@ -122,20 +190,32 @@ double-claim rejection, completion, cancel → sweep refund.
 
 ### Run Test Suite
 ```bash
-cargo test
+cargo test --workspace
 ```
 
 ### Build Contract WASM
 ```bash
 stellar contract build
 ```
-Optimized WASM will be output at:
-`target/wasm32v1-none/release/yieldstream_distributor.wasm`
+Optimized WASM is written to:
 
-### Deploy
+- `target/wasm32v1-none/release/yieldstream_distributor.wasm`
+- `target/wasm32v1-none/release/yieldstream_vesting.wasm`
+
+### Deploy the distributor
 ```bash
 ./scripts/deploy.sh --network testnet --source <IDENTITY>
 ```
+
+### Deploy the vesting contract
+```bash
+stellar contract deploy \
+  --wasm target/wasm32v1-none/release/yieldstream_vesting.wasm \
+  --network testnet \
+  --source <IDENTITY>
+```
+The vesting contract has no global admin or initialization step; each creator
+funds and owns their own schedules.
 
 ---
 
@@ -144,6 +224,7 @@ Optimized WASM will be output at:
 - [Protocol documentation site](https://yieldstream-protocol.vercel.app/docs) —
   leaf/node format, full function reference, storage and TTL policy
 - [TypeScript SDK (`@yieldstream/sdk`)](packages/sdk/README.md) — typed client, Merkle tree generator, and Freighter tx builders
+- [Vesting contract reference](docs/VESTING.md) — schedule math, state machine, auth matrix, clawback semantics
 - [Contributing guide](CONTRIBUTING.md)
 - [Code of conduct](CODE_OF_CONDUCT.md)
 - [Security policy](SECURITY.md)
