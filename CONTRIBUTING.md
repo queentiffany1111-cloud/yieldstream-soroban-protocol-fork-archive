@@ -1,7 +1,12 @@
 # Contributing to YieldStream
 
-Thanks for your interest in improving YieldStream — a multi-tenant Merkle
-distributor for Soroban on Stellar.
+Thanks for your interest in improving YieldStream — Soroban contracts for
+on-chain token distribution and vesting on Stellar.
+
+The workspace contains two contracts:
+
+- `contracts/distributor` — multi-tenant Merkle airdrop distributor.
+- `contracts/vesting` — cliff-and-linear token vesting with creator clawback.
 
 ## Before you start
 
@@ -20,16 +25,20 @@ distributor for Soroban on Stellar.
 
    ```bash
    cargo test --workspace                          # native test suite (soroban-sdk testutils)
-   cargo build --release --target wasm32-unknown-unknown -p yieldstream-distributor
-   cargo fmt --all
+   cargo fmt --all --check
    cargo clippy --all-targets -- -D warnings
+   cargo build --release --target wasm32-unknown-unknown -p yieldstream-distributor
+   cargo build --release --target wasm32-unknown-unknown -p yieldstream-vesting
    ```
 
 ## Pull request guidelines
 
 - One logical change per PR. Link the issue it closes (`Closes #123`).
-- **Every behavior change needs a test.** We keep a 1:1 discipline of feature →
-  test function in `contracts/distributor/src/test/`.
+- **Every behavior change needs a test.** Keep a 1:1 discipline of feature →
+  test function in `contracts/distributor/src/test/` or
+  `contracts/vesting/src/test/`. New vesting boundary conditions (before cliff,
+  at cliff, mid-stream, full vest, clawback, unauthorized caller) must be
+  covered explicitly.
 - Merkle hashing changes must keep the repo RFC 6962-compliant (domain
   separation `0x00`/`0x01`, sorted sibling pairs) and must not break the
   canonical vectors in `test-vectors/merkle_v1.json`. If a change legitimately
@@ -38,6 +47,20 @@ distributor for Soroban on Stellar.
 - CI (`cargo fmt`, `clippy -D warnings`, tests, WASM build) must pass.
 - Keep storage-footprint in mind: we extend TTLs deliberately, don't add
   persistent entries without justification.
+
+### Contract invariants (both contracts)
+
+- **No floating point.** Use `i128`/`u128`/`u64` and basis points for splits.
+  Vesting math must use checked arithmetic; see `contracts/vesting/src/vesting.rs`.
+- **No `.unwrap()` or `.expect()` in production code.** They are only allowed in
+  `#[cfg(test)]` modules. Return a typed `ContractError` instead.
+- **Authorize the exact actor on every state-changing entrypoint.** The signer
+  must be the stored creator/beneficiary or the explicit creation argument, not
+  an arbitrary caller-supplied address.
+- **Use typed errors and events.** Add variants to `src/errors.rs` and payload
+  structs to `src/events.rs`; do not emit untyped tuples.
+- **Respect the storage model.** Instance keys for global counters, persistent
+  keys for per-record state, with TTL bumps on read and write.
 
 ## Code style
 
