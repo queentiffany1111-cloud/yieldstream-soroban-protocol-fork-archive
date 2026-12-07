@@ -11,7 +11,72 @@ mod test;
 
 use errors::ContractError;
 use soroban_sdk::{contract, contractimpl, token, Address, BytesN, Env, Vec};
-use types::{Distribution, DistributionStatus};
+use types::{ClaimItem, Distribution, DistributionStatus};
+
+/// Shared single-leaf Merkle verification, accounting update, and token transfer logic.
+fn process_claim(
+    env: &Env,
+    distribution_id: u32,
+    index: u32,
+    recipient: &Address,
+    amount: i128,
+    proof: &Vec<BytesN<32>>,
+) -> Result<(), ContractError> {
+    let mut distribution = storage::get_distribution(env, distribution_id)?;
+
+    if amount <= 0 {
+        return Err(ContractError::InvalidAmount);
+    }
+    if index >= distribution.num_recipients {
+        return Err(ContractError::InvalidLeafIndex);
+    }
+    if storage::is_claimed(env, distribution_id, index) {
+        return Err(ContractError::AlreadyClaimed);
+    }
+    if distribution.status == DistributionStatus::Cancelled {
+        return Err(ContractError::DistributionCancelled);
+    }
+    if distribution.status != DistributionStatus::Active {
+        return Err(ContractError::DistributionNotActive);
+    }
+    if distribution.end_time > 0 && env.ledger().timestamp() >= distribution.end_time {
+        return Err(ContractError::DistributionExpired);
+    }
+
+    let leaf = merkle::compute_leaf(env, distribution_id, index, recipient, amount);
+    if !merkle::verify_merkle_proof(env, proof, &distribution.merkle_root, &leaf) {
+        return Err(ContractError::InvalidProof);
+    }
+
+    storage::set_claimed(env, distribution_id, index);
+
+    distribution.claimed_amount = distribution
+        .claimed_amount
+        .checked_add(amount)
+        .ok_or(ContractError::ArithmeticOverflow)?;
+    distribution.claimed_count = distribution
+        .claimed_count
+        .checked_add(1)
+        .ok_or(ContractError::ArithmeticOverflow)?;
+
+    if distribution.claimed_count == distribution.num_recipients
+        || distribution.claimed_amount == distribution.total_amount
+    {
+        distribution.status = DistributionStatus::Completed;
+    }
+
+    storage::set_distribution(env, distribution_id, &distribution);
+
+    let contract_address = env.current_contract_address();
+    token::Client::new(env, &distribution.token).transfer(
+        &contract_address,
+        recipient,
+        &amount,
+    );
+
+    events::distribution_claimed(env, distribution_id, index, recipient, amount);
+    Ok(())
+}
 
 #[contract]
 pub struct YieldStreamDistributor;
@@ -118,61 +183,43 @@ impl YieldStreamDistributor {
     ) -> Result<(), ContractError> {
         recipient.require_auth();
         storage::bump_instance(&env);
+        process_claim(&env, distribution_id, index, &recipient, amount, &proof)
+    }
 
-        let mut distribution = storage::get_distribution(&env, distribution_id)?;
+    /// Claims multiple Merkle allocations across one or more distributions in a single transaction,
+    /// requiring `recipient` authorization once and returning the sum of claimed amounts.
+    pub fn claim_many(
+        env: Env,
+        recipient: Address,
+        claims: Vec<ClaimItem>,
+    ) -> Result<i128, ContractError> {
+        recipient.require_auth();
+        storage::bump_instance(&env);
 
-        if amount <= 0 {
-            return Err(ContractError::InvalidAmount);
-        }
-        if index >= distribution.num_recipients {
-            return Err(ContractError::InvalidLeafIndex);
-        }
-        if storage::is_claimed(&env, distribution_id, index) {
-            return Err(ContractError::AlreadyClaimed);
-        }
-        if distribution.status == DistributionStatus::Cancelled {
-            return Err(ContractError::DistributionCancelled);
-        }
-        if distribution.status != DistributionStatus::Active {
-            return Err(ContractError::DistributionNotActive);
-        }
-        if distribution.end_time > 0 && env.ledger().timestamp() >= distribution.end_time {
-            return Err(ContractError::DistributionExpired);
-        }
-
-        let leaf = merkle::compute_leaf(&env, distribution_id, index, &recipient, amount);
-        if !merkle::verify_merkle_proof(&env, &proof, &distribution.merkle_root, &leaf) {
-            return Err(ContractError::InvalidProof);
-        }
-
-        storage::set_claimed(&env, distribution_id, index);
-
-        distribution.claimed_amount = distribution
-            .claimed_amount
-            .checked_add(amount)
-            .ok_or(ContractError::ArithmeticOverflow)?;
-        distribution.claimed_count = distribution
-            .claimed_count
-            .checked_add(1)
-            .ok_or(ContractError::ArithmeticOverflow)?;
-
-        if distribution.claimed_count == distribution.num_recipients
-            || distribution.claimed_amount == distribution.total_amount
-        {
-            distribution.status = DistributionStatus::Completed;
+        let mut total_claimed: i128 = 0;
+        for item in claims.iter() {
+            process_claim(
+                &env,
+                item.distribution_id,
+                item.index,
+                &recipient,
+                item.amount,
+                &item.proof,
+            )?;
+            total_claimed = total_claimed
+                .checked_add(item.amount)
+                .ok_or(ContractError::ArithmeticOverflow)?;
         }
 
-        storage::set_distribution(&env, distribution_id, &distribution);
+        Ok(total_claimed)
+    }
 
-        let contract_address = env.current_contract_address();
-        token::Client::new(&env, &distribution.token).transfer(
-            &contract_address,
-            &recipient,
-            &amount,
-        );
-
-        events::distribution_claimed(&env, distribution_id, index, &recipient, amount);
-
+    /// Permissionlessly extends the persistent storage TTL of a distribution campaign and the
+    /// contract instance so untouched campaigns do not expire and orphan custodied funds.
+    pub fn extend_campaign_ttl(env: Env, distribution_id: u32) -> Result<(), ContractError> {
+        storage::bump_instance(&env);
+        let _ = storage::get_distribution(&env, distribution_id)?;
+        events::campaign_ttl_extended(&env, distribution_id);
         Ok(())
     }
 

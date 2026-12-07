@@ -1,4 +1,4 @@
-use soroban_sdk::{contracttype, Address, BytesN};
+use soroban_sdk::{contracttype, Address, BytesN, Vec};
 
 /// Status lifecycle for a distribution campaign.
 #[contracttype]
@@ -57,4 +57,18 @@ pub enum DataKey {
     Distribution(u32),
     /// Persistent key: claimed leaf record (distribution_id, leaf_index) -> bool.
     Claimed(u32, u32),
+}
+
+/// Single claim payload for batched claims via `claim_many`.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ClaimItem {
+    /// Target distribution campaign identifier.
+    pub distribution_id: u32,
+    /// Leaf index within the distribution's Merkle tree.
+    pub index: u32,
+    /// Allocated token amount for this leaf.
+    pub amount: i128,
+    /// Merkle inclusion proof for `(distribution_id, index, recipient, amount)`.
+    pub proof: Vec<BytesN<32>>,
 }

@@ -64,3 +64,9 @@ pub fn contract_upgraded(
     let data = new_wasm_hash.clone();
     env.events().publish(topics, data);
 }
+
+/// Emits an event when a distribution's persistent storage TTL is extended permissionlessly.
+pub fn campaign_ttl_extended(env: &Env, distribution_id: u32) {
+    let topics = (symbol_short!("ttl_ext"), distribution_id);
+    env.events().publish(topics, env.ledger().sequence());
+}

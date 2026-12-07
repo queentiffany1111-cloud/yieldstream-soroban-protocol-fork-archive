@@ -310,3 +310,160 @@ fn test_claim_expired_distribution() {
         .try_claim(&dist_id, &0, &recipient, &amount, &tree.proofs[0]);
     assert_eq!(res, Err(Ok(ContractError::DistributionExpired)));
 }
+
+#[test]
+fn test_claim_many_multi_campaign_batch_success() {
+    use crate::types::ClaimItem;
+    use soroban_sdk::Vec;
+
+    let env = Env::default();
+    let fixture = setup_test(&env);
+
+    let recipient = Address::generate(&env);
+    let other = Address::generate(&env);
+
+    let tree_1 = build_test_tree(
+        &env,
+        1,
+        &[
+            SimpleClaimItem {
+                index: 0,
+                recipient: recipient.clone(),
+                amount: 100_000,
+            },
+            SimpleClaimItem {
+                index: 1,
+                recipient: other.clone(),
+                amount: 50_000,
+            },
+        ],
+    );
+    let dist_1 = fixture.client.create_distribution(
+        &fixture.creator,
+        &fixture.token_id,
+        &tree_1.root,
+        &150_000,
+        &2,
+        &0,
+    );
+
+    let tree_2 = build_test_tree(
+        &env,
+        2,
+        &[SimpleClaimItem {
+            index: 0,
+            recipient: recipient.clone(),
+            amount: 75_000,
+        }],
+    );
+    let dist_2 = fixture.client.create_distribution(
+        &fixture.creator,
+        &fixture.token_id,
+        &tree_2.root,
+        &75_000,
+        &1,
+        &0,
+    );
+
+    let mut batch = Vec::new(&env);
+    batch.push_back(ClaimItem {
+        distribution_id: dist_1,
+        index: 0,
+        amount: 100_000,
+        proof: tree_1.proofs[0].clone(),
+    });
+    batch.push_back(ClaimItem {
+        distribution_id: dist_2,
+        index: 0,
+        amount: 75_000,
+        proof: tree_2.proofs[0].clone(),
+    });
+
+    let total_claimed = fixture.client.claim_many(&recipient, &batch);
+    assert_eq!(total_claimed, 175_000);
+    assert_eq!(fixture.token.balance(&recipient), 175_000);
+    assert!(fixture.client.is_claimed(&dist_1, &0));
+    assert!(fixture.client.is_claimed(&dist_2, &0));
+    assert_eq!(
+        fixture.client.get_distribution(&dist_2).status,
+        DistributionStatus::Completed
+    );
+}
+
+#[test]
+fn test_claim_many_duplicate_leaf_reverts_atomically() {
+    use crate::types::ClaimItem;
+    use soroban_sdk::Vec;
+
+    let env = Env::default();
+    let fixture = setup_test(&env);
+    let recipient = Address::generate(&env);
+
+    let tree = build_test_tree(
+        &env,
+        1,
+        &[SimpleClaimItem {
+            index: 0,
+            recipient: recipient.clone(),
+            amount: 40_000,
+        }],
+    );
+    let dist_id = fixture.client.create_distribution(
+        &fixture.creator,
+        &fixture.token_id,
+        &tree.root,
+        &40_000,
+        &1,
+        &0,
+    );
+
+    let mut batch = Vec::new(&env);
+    batch.push_back(ClaimItem {
+        distribution_id: dist_id,
+        index: 0,
+        amount: 40_000,
+        proof: tree.proofs[0].clone(),
+    });
+    batch.push_back(ClaimItem {
+        distribution_id: dist_id,
+        index: 0,
+        amount: 40_000,
+        proof: tree.proofs[0].clone(),
+    });
+
+    let res = fixture.client.try_claim_many(&recipient, &batch);
+    assert_eq!(res, Err(Ok(ContractError::AlreadyClaimed)));
+    assert_eq!(fixture.token.balance(&recipient), 0);
+    assert!(!fixture.client.is_claimed(&dist_id, &0));
+}
+
+#[test]
+fn test_extend_campaign_ttl_and_not_found() {
+    let env = Env::default();
+    let fixture = setup_test(&env);
+    let recipient = Address::generate(&env);
+
+    let tree = build_test_tree(
+        &env,
+        1,
+        &[SimpleClaimItem {
+            index: 0,
+            recipient: recipient.clone(),
+            amount: 25_000,
+        }],
+    );
+    let dist_id = fixture.client.create_distribution(
+        &fixture.creator,
+        &fixture.token_id,
+        &tree.root,
+        &25_000,
+        &1,
+        &0,
+    );
+
+    fixture.client.extend_campaign_ttl(&dist_id);
+    assert_eq!(
+        fixture.client.try_extend_campaign_ttl(&999),
+        Err(Ok(ContractError::DistributionNotFound))
+    );
+}

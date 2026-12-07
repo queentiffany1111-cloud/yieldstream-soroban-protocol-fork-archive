@@ -1,7 +1,15 @@
 <div align="center">
 <img src="https://raw.githubusercontent.com/yieldstream-org/yieldstream-app/main/app/icon.svg" alt="YieldStream logo" width="80" height="80" />
 
-# YieldStream: Merkle Distributor & Token Vesting
+# YieldStream Soroban Protocol
+
+> **Derivative of [`yieldstream-org/yieldstream-contract`](https://github.com/yieldstream-org/yieldstream-contract)** (dual-licensed under `MIT OR Apache-2.0`, original author `YieldStream Protocol` / `CHASE3020` — see [LICENSE-MIT](LICENSE-MIT) and [LICENSE-APACHE](LICENSE-APACHE)).
+
+### Derivative Enhancements (`yieldstream-soroban-protocol`)
+- **Batched Multi-Campaign Claims (`claim_many`):** Added `ClaimItem` and `YieldStreamDistributor::claim_many(recipient, claims)` so a recipient can authorize once and claim allocations across multiple Merkle distributions in a single atomic Soroban transaction.
+- **Permissionless Campaign TTL Renewal (`extend_campaign_ttl`):** Added `YieldStreamDistributor::extend_campaign_ttl(distribution_id)` (emitting `ttl_ext` events) to keep untouched active distributions alive in Soroban persistent storage and prevent custodied SEP-41 funds from being orphaned by archival.
+
+---
 
 [![CI](https://github.com/yieldstream-org/yieldstream-contract/actions/workflows/ci.yml/badge.svg)](https://github.com/yieldstream-org/yieldstream-contract)
 [![Stellar Protocol](https://img.shields.io/badge/Stellar-Protocol%2022%2F25-blue)](https://stellar.org)
@@ -113,6 +121,8 @@ $$\text{parent} = \text{SHA-256}(0\text{x}01 \mathbin{\Vert} \min(a, b) \mathbin
 | `initialize(admin)` | Admin Auth | Sets the initial contract administrator. |
 | `create_distribution(creator, token, merkle_root, total_amount, num_recipients, end_time)` | Creator Auth | Creates and funds a new distribution campaign. |
 | `claim(distribution_id, index, recipient, amount, proof)` | Recipient Auth | Verifies proof and transfers tokens to recipient. |
+| `claim_many(recipient, claims)` | Recipient Auth | Atomically verifies and claims a batch of `ClaimItem` entries across distributions, returning total tokens claimed. |
+| `extend_campaign_ttl(distribution_id)` | Permissionless | Extends persistent storage TTL for an existing distribution campaign and instance storage. |
 | `cancel(distribution_id)` | Creator Auth | Cancels active distribution, halting new claims. |
 | `sweep(distribution_id, to)` | Creator Auth | Sweeps remaining unclaimed tokens if expired or cancelled. |
 | `get_distribution(distribution_id)` | Read-only | Returns distribution details and current status. |
